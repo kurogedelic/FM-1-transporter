@@ -17,7 +17,7 @@ Three wires only. **Do not connect VBUS**; the FM-1 runs on its battery.
 | Seeed XIAO RP2040 | D6 (GP0) | D7 (GP1) | ✅ Recommended |
 | Raspberry Pi Debug Probe (UART connector) | TX (GP4) | RX (GP6) | ✅ Tested |
 | Raspberry Pi Pico | GP0 | GP1 | ⚠️ Builds, untested |
-| Raspberry Pi Pico 2 | GP0 | GP1 | ⚠️ Builds, untested. May need external 15 kΩ pull-downs on D+/D- (RP2350 E9) |
+| Raspberry Pi Pico 2 / Pico 2 W | GP0 | GP1 | ✅ Tested on a Pico 2 W (`-DPICO_BOARD=pico2`), no external pull-downs needed: bus reads work around RP2350 E9 |
 | Waveshare RP2350-USB-A / USB-C / USB-CM | GP12 | GP13 | ⚠️ Experimental, not recommended. Needs board mods (remove the 1.5 kΩ D+ pull-up, keep VBUS off the FM-1) and a firmware port |
 
 All boards: GND to GND.
@@ -53,6 +53,8 @@ make -C build -j8 fm1_transporter
 ```
 
 Pico: `-DPICO_BOARD=pico`. Pico 2: `-DPICO_BOARD=pico2`. Debug Probe: `-DFM1T_BOARD=debugprobe -DPICO_BOARD=pico`.
+
+Optional: `-DFM1T_LOADER_BIN=/path/to/wl82loader.bin` embeds the loader in the firmware, for hosts that do not upload it (e.g. [MvaveFM1Unbricker](https://github.com/Quixotic7/MvaveFM1Unbricker)'s `fm1_transporter_recover.py`). The blob only goes into your build directory and UF2; do not publish that UF2.
 
 ## Cautions
 

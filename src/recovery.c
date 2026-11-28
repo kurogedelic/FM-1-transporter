@@ -90,8 +90,31 @@ void recovery_release_bus(void) {
     }
 }
 
+#if PICO_RP2350
+// RP2350 erratum E9: a released Bank 0 pad with only the internal pull-down
+// can sit near 2 V and read high with nothing attached (seen on a Pico 2 W
+// without external pull-downs: "D+ high in gap" with the FM-1 switched off).
+// Discharge the line first: drive it low for 1 us, release it, wait 10 us,
+// then sample. A real 1.5 kOhm device pull-up recharges the line in well under
+// 1 us; a floating or latched pad stays low.
+static bool bus_read(uint pin) {
+    gpio_function_t fn = gpio_get_function(pin);
+    gpio_set_function(pin, GPIO_FUNC_SIO);
+    gpio_put(pin, 0);
+    gpio_set_dir(pin, GPIO_OUT);
+    busy_wait_us_32(1);
+    gpio_set_dir(pin, GPIO_IN);
+    busy_wait_us_32(10);
+    bool v = gpio_get(pin);
+    if (fn != GPIO_FUNC_SIO) gpio_set_function(pin, fn);
+    return v;
+}
+static bool dp(void) { return bus_read(PIN_DP); }
+static bool dm(void) { return bus_read(PIN_DM); }
+#else
 static bool dp(void) { return gpio_get(PIN_DP); }
 static bool dm(void) { return gpio_get(PIN_DM); }
+#endif
 
 static bool probe_high(uint pin) {
     gpio_set_function(pin, GPIO_FUNC_SIO);
@@ -216,7 +239,7 @@ static void pulse_phase(void) {
         uint64_t now = time_us_64();
         uint64_t elapsed_us = now - start;
 
-        if (!dp()) {
+        if (!gpio_get(PIN_DP)) {
             if (++low_samples == PULSE_LOW_SAMPLES) {
                 if (elapsed_us >= (uint64_t)CAL_DONE_MIN_MS * 1000) {
                     dlog("PULSE: D+ released after %.1f ms - calibration done, host takes over",
@@ -230,7 +253,8 @@ static void pulse_phase(void) {
         }
 
         if (elapsed_us >= (uint64_t)HANDOFF_PULSE_MS * 1000) {
-            dlog("PULSE: %d ms of pulses, D+=%d - handing off", HANDOFF_PULSE_MS, dp());
+            dlog("PULSE: %d ms of pulses, D+=%d - handing off", HANDOFF_PULSE_MS,
+                 gpio_get(PIN_DP));
             return;
         }
     }
