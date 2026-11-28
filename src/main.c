@@ -44,6 +44,8 @@ static void core1_main(void) {
     printf("\nFM-1 Transporter\n");
 #if FM1T_BOARD_DEBUGPROBE
     printf("Debug Probe: D+=GP4 (UART TX, orange) D-=GP6 (UART RX, yellow), PIO host on PIO1\n");
+#elif PICO_RP2350
+    printf("Pico 2 (RP2350): D+=GP0 D-=GP1, PIO host on PIO1, E9-safe bus reads\n");
 #else
     printf("XIAO RP2040: D+=GP0/D6 D-=GP1/D7, PIO host on PIO1\n");
 #endif

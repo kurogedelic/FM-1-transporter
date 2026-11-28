@@ -45,6 +45,27 @@ else()
     message(FATAL_ERROR "FM1T_BOARD must be xiao or debugprobe, not ${FM1T_BOARD}")
 endif()
 
+# Optional: embed wl82loader.bin in the firmware, so hosts that never send it
+# (e.g. MvaveFM1Unbricker's fm1_transporter_recover.py, whose guide documents
+# -DFM1T_LOADER_BIN) still work. The blob is read at configure time into the
+# build directory only; it is never added to the repository.
+set(FM1T_LOADER_BIN "" CACHE FILEPATH "Optional wl82loader.bin to embed in the firmware")
+set(FM1T_EMBED_LOADER 0)
+if (FM1T_LOADER_BIN)
+    file(SIZE ${FM1T_LOADER_BIN} FM1T_LOADER_SIZE)
+    if (NOT FM1T_LOADER_SIZE EQUAL 24064)
+        message(FATAL_ERROR "FM1T_LOADER_BIN must be the 24064-byte wl82loader.bin, got ${FM1T_LOADER_SIZE} bytes")
+    endif()
+    file(READ ${FM1T_LOADER_BIN} FM1T_LOADER_HEX HEX)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," FM1T_LOADER_HEX "${FM1T_LOADER_HEX}")
+    file(WRITE ${CMAKE_BINARY_DIR}/generated/wl82loader_blob.h
+        "// Generated from ${FM1T_LOADER_BIN}. Do not commit.\n"
+        "static const unsigned char wl82loader_blob[24064] = {${FM1T_LOADER_HEX}};\n")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FM1T_LOADER_BIN})
+    set(FM1T_EMBED_LOADER 1)
+    message(STATUS "Embedding wl82loader from ${FM1T_LOADER_BIN}")
+endif()
+
 # TinyUSB debug level (CFG_TUSB_DEBUG). 2 logs host enumeration during M0.
 set(LOG 2)
 
@@ -73,7 +94,11 @@ function(fm1t_add_firmware TARGET)
 
     # tusb_config.h
     target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
-    target_compile_definitions(${TARGET} PRIVATE FM1T_BOARD_DEBUGPROBE=${FM1T_BOARD_DEBUGPROBE})
+    target_compile_definitions(${TARGET} PRIVATE FM1T_BOARD_DEBUGPROBE=${FM1T_BOARD_DEBUGPROBE}
+        FM1T_EMBED_LOADER=${FM1T_EMBED_LOADER})
+    if (FM1T_EMBED_LOADER)
+        target_include_directories(${TARGET} PRIVATE ${CMAKE_BINARY_DIR}/generated)
+    endif()
 
     target_link_libraries(${TARGET}
         pico_stdlib

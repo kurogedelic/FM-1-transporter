@@ -43,7 +43,19 @@ void jl_reset(void) {
     read_chunk = JL_IO_SIZE;
 }
 
+#if FM1T_EMBED_LOADER
+#include "wl82loader_blob.h"
+#endif
+
 bool jl_have_loader(void) {
+#if FM1T_EMBED_LOADER
+    // Built with -DFM1T_LOADER_BIN: preload the embedded copy. A host upload
+    // (fm1t.py --loader) still replaces it through jl_loader_load().
+    if (loader_len == 0) {
+        memcpy(loader_buf, wl82loader_blob, JL_LOADER_SIZE);
+        loader_len = JL_LOADER_SIZE;
+    }
+#endif
     return loader_len == JL_LOADER_SIZE;
 }
 
