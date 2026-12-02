@@ -1,0 +1,23 @@
+; WS2812B driver for the FM-1 Transporter (RP2040-Zero, GP16).
+; clk_sys = 120 MHz, clkdiv = 10 -> PIO 12 MHz, 15 cycles per bit = 1250 ns.
+;   T0H = 5 cycles  = 417 ns   T0L = 10 cycles = 833 ns
+;   T1H = 10 cycles = 833 ns   T1L = 5 cycles  = 417 ns
+; Данные: 24 бита GRB, старшим битом вперёд. Хост кладёт (G<<16|R<<8|B) << 8,
+; autopull с порогом 24 и сдвигом вправо отдаёт биты по одному.
+
+.program ws2812
+.side_set 1
+
+.define public T1 5
+.define public T2 5
+.define public T3 5
+
+.wrap_target
+bitloop:
+    out x, 1        side 0 [T3 - 1]   ; низкая фаза хвоста предыдущего бита
+    jmp !x do_zero  side 1 [T1 - 1]   ; поднимаем линию; ветвимся по биту
+do_one:
+    jmp bitloop     side 1 [T2 - 1]   ; '1': держим high ещё T2
+do_zero:
+    nop             side 0 [T2 - 1]   ; '0': опускаем линию
+.wrap
