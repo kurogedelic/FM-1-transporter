@@ -226,6 +226,15 @@ bool jl_flash_write_sector(uint32_t addr, const uint8_t *data) {
              (unsigned long)addr, JL_WRITE_MIN, JL_WRITE_END);
         return false;
     }
+#if FM1T_TARGET_SMK37
+    // Калибровка клавиш/пэдов и Bluetooth-привязка уникальны для экземпляра.
+    // Транспорт не пишет их ни при каких условиях.
+    if ((addr >= JL_SMK_BTIF_START && addr < JL_SMK_PROTECT_END) ||
+        addr >= JL_KEYMAC_START) {
+        dlog("JL: write to %06lX refused (SMK-37 unit-unique area)", (unsigned long)addr);
+        return false;
+    }
+#endif
     if (!jl_ensure_loader()) return false;
 
     uint8_t args[9];

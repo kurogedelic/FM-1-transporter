@@ -11,15 +11,39 @@
 // device data from 0x93000 up are refused here, whatever the host asks.
 // Deliberately absent: block/chip erase, chip-key write. RAM writes exist only
 // for the loader upload and the ROM-stage RAM-run calls below (RAM, never flash).
+// Запись ограничена целыми 4 KiB секторами внутри app-области.
+//
+// FM1T_TARGET_SMK37=1 расширяет конец app-области до 0x9D000: у SMK-37 Pro
+// приложение занимает 153 сектора (0x4000..0x9CFFF) против 143 у FM-1.
+// Без этого хвост 0x93000..0x9CFFF (10 секторов) не восстанавливается.
+// Ниже 0x4000 (boot head) и защищённые области не пишутся никогда.
 
 #define JL_CHIP_KEY 0x980F
-#define JL_FLASH_ID 0x856014
+
+#ifndef FM1T_TARGET_SMK37
+#define FM1T_TARGET_SMK37 0
+#endif
+
+#if FM1T_TARGET_SMK37
+  #define JL_FLASH_ID 0xEB6014      // SMK-37 Pro (проверено на реальном устройстве)
+  #define JL_WRITE_END 0x9D000      // app SMK: 0x4000..0x9CFFF
+#else
+  #define JL_FLASH_ID 0x856014      // FM-1
+  #define JL_WRITE_END 0x93000      // app FM-1: 0x4000..0x92FFF
+#endif
+
 #define JL_FLASH_SIZE (1024u * 1024u)
 #define JL_IO_SIZE 512          // loader upload and flash write chunk
 #define JL_READ_MAX 4096        // largest READ_FLASH we issue (see jl_read_chunk)
 #define JL_SECTOR_SIZE 0x1000
 #define JL_WRITE_MIN 0x4000
-#define JL_WRITE_END 0x93000
+
+// Защищённые области SMK-37 Pro: пишутся только из собственного дампа владельца
+// и только осознанно. Транспорт их не пишет вообще.
+#define JL_SMK_BTIF_START   0xC0000
+#define JL_SMK_USRTRIM_START 0xC1000   // "trimdat" @ 0xC1224
+#define JL_SMK_PROTECT_END  0xC2000
+#define JL_KEYMAC_START     0xFF000
 
 typedef struct {
     uint16_t chip_key;

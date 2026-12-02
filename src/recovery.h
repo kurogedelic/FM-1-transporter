@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "board.h"     // выбор платы и типа светодиода
+
 #if FM1T_BOARD_DEBUGPROBE
 // Raspberry Pi Debug Probe, UART connector: TX (orange, GP4) -> FM-1 D+,
 // RX (yellow) -> FM-1 D-, GND (black) -> GND. RX reaches GP6 through 100R;
@@ -11,6 +13,7 @@
 #define PIN_DM 6
 #else
 // Seeed XIAO RP2040: GP0/D6 -> FM-1 D+, GP1/D7 -> FM-1 D-, GND -> GND.
+// Waveshare RP2040-Zero: GP0 -> D+, GP1 -> D- (первые два пятачка правого края).
 #define PIN_DP 0
 #define PIN_DM 1
 #endif
@@ -40,4 +43,5 @@ void recovery_run(void);
 // takes the pins.
 void recovery_release_bus(void);
 
-void rgb(bool r, bool g, bool b);
+// rgb() теперь объявлен в led.h; оставляем include для совместимости вызовов.
+#include "led.h"
