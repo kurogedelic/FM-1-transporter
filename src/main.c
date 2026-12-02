@@ -18,6 +18,7 @@
 #include "tusb.h"
 
 #include "log.h"
+#include "led.h"
 #include "pio_host.h"
 #include "recovery.h"
 #include "transporter_proto.h"
@@ -51,6 +52,15 @@ static void core1_main(void) {
     printf("Otherwise switch it OFF, and ON again once the key is running.\n");
 
     recovery_init();
+  static volatile bool core1_running;  
+    for (;;) {
+      tud_task();
+      console_ready = tud_cdc_n_connected(0);
+      log_drain();
+      fm1_proto_drain();
+      if (!core1_running) led_task();
+    }
+
 #if FM1T_HOST_ONLY
     // Host bring-up without the key path: attach any full-speed device, or an
     // FM-1 already in UBOOT (e.g. via the V15 USB-MIDI soft key).
@@ -121,9 +131,13 @@ int main(void) {
     // PIO dividers are derived from clk_sys, so they follow automatically.
     set_sys_clock_khz(120000, true);
 
+    // Светодиод поднимаем сразу на core 0, до ожидания консоли на core 1:
+    // иначе первые ~10 с после подачи питания индикации нет.
+    led_init();
+    led_set_state(LED_ST_KEY_IDLE);
+
     log_init();
     tud_init(0);
-
     multicore_launch_core1(core1_main);
 
     for (;;) {
@@ -131,5 +145,6 @@ int main(void) {
         console_ready = tud_cdc_n_connected(0);
         log_drain();
         fm1_proto_drain();
+        led_flush();         // тик и на core 0, пока core 1 ждёт консоль
     }
 }

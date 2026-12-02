@@ -75,8 +75,7 @@ function(fm1t_add_firmware TARGET)
     )
 
     pico_generate_pio_header(${TARGET} ${CMAKE_CURRENT_LIST_DIR}/pio/usb_key.pio)
-    pico_generate_pio_header(${TARGET} ${CMAKE_CURRENT_LIST_DIR}/pio/ws2812.pio)  # <-- новый
-
+    
     target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
     target_compile_definitions(${TARGET} PRIVATE
         FM1T_BOARD_DEBUGPROBE=${FM1T_BOARD_DEBUGPROBE}
@@ -86,6 +85,7 @@ function(fm1t_add_firmware TARGET)
     target_link_libraries(${TARGET}
         pico_stdlib pico_multicore pico_unique_id
         pico_usb_reset_interface_headers
+        pico_status_led          # <-- WS2812 через штатную библиотеку SDK
         hardware_pio hardware_gpio hardware_clocks hardware_dma
         tinyusb_device tinyusb_host tinyusb_pico_pio_usb)
 
@@ -97,3 +97,26 @@ endfunction()
 fm1t_add_firmware(fm1_transporter)
 fm1t_add_firmware(fm1_transporter_hostonly)
 target_compile_definitions(fm1_transporter_hostonly PRIVATE FM1T_HOST_ONLY=1)
+
+# Автономный тест светодиода: без USB_KEY и без PIO-USB host.
+# Собирается той же платой и тем же драйвером LED, что и боевая прошивка.
+add_executable(fm1_led_test
+    src/led_test.c
+    src/led.c
+)
+target_include_directories(fm1_led_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
+target_compile_definitions(fm1_led_test PRIVATE
+    FM1T_BOARD_DEBUGPROBE=${FM1T_BOARD_DEBUGPROBE}
+    FM1T_BOARD_RP2040_ZERO=${FM1T_BOARD_RP2040_ZERO}
+    FM1T_TARGET_SMK37=${FM1T_TARGET_SMK37})
+target_link_libraries(fm1_led_test
+    pico_stdlib
+    hardware_pio
+    hardware_gpio
+    hardware_clocks
+    pico_status_led
+)
+# Здесь stdio можно вывести в UART (GP0/GP1 свободны, клавиатуры нет).
+pico_enable_stdio_usb(fm1_led_test 0)
+pico_enable_stdio_uart(fm1_led_test 1)
+pico_add_extra_outputs(fm1_led_test)
