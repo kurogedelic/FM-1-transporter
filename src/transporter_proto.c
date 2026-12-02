@@ -12,6 +12,7 @@
 #include "jieli_uboot.h"
 #include "log.h"
 #include "pio_host.h"
+#include "led.h"
 
 #define DATA_ITF 1
 #define TX_SIZE 16384           // power of two
@@ -192,7 +193,13 @@ static void do_write_sector(uint32_t addr, uint32_t crc) {
         return;
     }
     dlog("PROTO: write sector %06lX", (unsigned long)addr);
-    tx_line(jl_flash_write_sector(addr, sector) ? "OK" : "ERR write");
+    // (1) идёт прошивка — ровный красный на всё время erase+write+verify.
+    led_set_state(LED_ST_WRITING);
+    bool ok = jl_flash_write_sector(addr, sector);
+    // Возврат в (5): UBOOT снова готов к следующей команде.
+    led_set_state(ok ? LED_ST_BOOT : LED_ST_ERROR);
+
+    tx_line(ok ? "OK" : "ERR write");
 }
 
 static void do_read(uint32_t addr, uint32_t len) {

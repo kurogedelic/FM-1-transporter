@@ -1,4 +1,5 @@
 #include "pio_host.h"
+#include "led.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -116,6 +117,7 @@ bool fm1_host_softkey(void) {
     return sent;
 }
 
+// tuh_mount_cb: цель подключена, но UBOOT ещё не подтверждён -> (3)
 void tuh_mount_cb(uint8_t daddr) {
     dlog("HOST: device mounted, addr=%u (%.1f ms after host start)", daddr,
          (time_us_64() - host_start_us) / 1000.0);
@@ -125,8 +127,10 @@ void tuh_mount_cb(uint8_t daddr) {
     uboot_ready = false;
     jl_reset();
     probe_pending = true;
+    led_set_state(LED_ST_TARGET_NOBOOT);   // (3) зелёный 500/500
 }
 
+// tuh_umount_cb: цель ушла; если ключ ещё не запущен — (3) гаснет в idle
 void tuh_umount_cb(uint8_t daddr) {
     dlog("HOST: device addr=%u detached (%.1f ms after mount)", daddr,
          (time_us_64() - mount_us) / 1000.0);
@@ -136,7 +140,7 @@ void tuh_umount_cb(uint8_t daddr) {
     unmounted_since_us = time_us_64();
     probe_pending = false;
     inquiry_tries = 0;
-    rgb(false, false, true);
+    led_set_state(LED_ST_KEY_IDLE);        // (2) синий 500/500 — ждём цель
 }
 
 //--------------------------------------------------------------------+
@@ -450,6 +454,7 @@ static void run_command(uint8_t daddr, char c) {
 
 void fm1_pio_host_task(void) {
     tuh_task();
+    led_task();                            // неблокирующая индикация
 
     uint8_t daddr = mounted_addr;
 
@@ -474,15 +479,16 @@ void fm1_pio_host_task(void) {
         inquiry_tries--;
         dlog("INQUIRY attempt %d (%.1f ms after mount)", INQUIRY_TRIES - inquiry_tries,
              (time_us_64() - mount_us) / 1000.0);
+    // Успешный INQUIRY -> (5) ровный зелёный:
         if (probe_inquiry(daddr)) {
             inquiry_tries = 0;
             uboot_ready = true;
-            rgb(false, true, false);
+            led_set_state(LED_ST_BOOT);    // (5)
             dlog("UBOOT READY: enumerated and answered INQUIRY via the PIO host.");
         } else if (!mounted_addr) {
             // detached mid-attempt; tuh_umount_cb already stopped the loop
         } else if (inquiry_tries == 0) {
-            rgb(true, false, false);
+            led_set_state(LED_ST_ERROR);
             dlog("UBOOT: INQUIRY never accepted. Type h on the console for diagnostics.");
         } else {
             next_inquiry_us = time_us_64() + INQUIRY_RETRY_MS * 1000ull;

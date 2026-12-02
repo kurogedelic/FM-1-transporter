@@ -23,18 +23,11 @@
 #include "log.h"
 #include "usb_key.pio.h"
 
-#if FM1T_BOARD_DEBUGPROBE
-// Debug Probe: red, green and yellow LEDs, lit high (yellow stands in for blue).
-#define LED_R 2
-#define LED_G 15
-#define LED_B 16
-#define LED_ON 1
-#else
-#define LED_R 17
-#define LED_G 16
-#define LED_B 25
-#define LED_ON 0
-#endif
+// --- вместо блока #if FM1T_BOARD_DEBUGPROBE ... #define LED_* ---
+#include "led.h"
+#include "board.h"
+// Определение пинов светодиода и функция rgb() переехали в led.c.
+// Здесь остаётся только логика USB_KEY.
 
 // The key program sets both bus pins' directions with one immediate.
 #if PIN_DM == PIN_DP + 1
@@ -215,6 +208,7 @@ static void pulse_phase(void) {
         sleep_us(PULSE_SAMPLE_US);
         uint64_t now = time_us_64();
         uint64_t elapsed_us = now - start;
+        led_task();
 
         if (!dp()) {
             if (++low_samples == PULSE_LOW_SAMPLES) {
@@ -242,12 +236,13 @@ void recovery_run(void) {
     bool was_alive = false;
     uint64_t start = time_us_64();
     uint64_t last_status = start;
-    uint64_t last_blink = start;
-    bool blink = false;
 
     key_start();
-    dlog("KEY: sending 0x%04X, polarity A (D+ clock, D- data). Switch the FM-1 ON now.",
+    dlog("KEY: sending 0x%04X, polarity A (D+ clock, D- data). Switch the unit ON now.",
          USB_KEY_WORD);
+
+    // (2) ключ работает, цели нет — мигаем синим 500/500.
+    led_set_state(LED_ST_KEY_IDLE);
 
     for (;;) {
         key_send_packet();
@@ -258,6 +253,8 @@ void recovery_run(void) {
         if (alive && !was_alive) {
             dlog("data line probe responds (not proof of a target)");
             was_alive = true;
+            // (4) ключ + отклик линии, но UBOOT ещё нет — синий/зелёный 300/300.
+            led_set_state(LED_ST_KEY_TARGET);
         }
 
         if (s) {
@@ -265,8 +262,9 @@ void recovery_run(void) {
             dlog("%s after %lu packets",
                  s == 1 ? "ACK (data line held low)" : "D+ high in gap (ACK missed?)",
                  (unsigned long)packets);
-            rgb(true, true, false);
-
+            // ACK получен, но INQUIRY ещё не пройден -> остаёмся в (4).
+            led_set_state(LED_ST_KEY_TARGET);
+            
             if (s == 2 || wait_dp_high(DP_HIGH_TIMEOUT_MS)) {
                 pulse_phase();
                 return;
@@ -276,17 +274,16 @@ void recovery_run(void) {
                  DP_HIGH_TIMEOUT_MS, dp(), dm());
             alive = false;
             was_alive = false;
+            led_set_state(LED_ST_KEY_IDLE);
             key_start();
             continue;
         }
 
-        uint64_t now = time_us_64();
+        // Тик индикации: период key_send_packet ~340 мкс, вызываем каждый пакет,
+        // led_task() сам решает, пора ли менять фазу (неблокирующий).
+        led_task();
 
-        if (now - last_blink > 250000) {
-            blink = !blink;
-            rgb(blink, false, false);
-            last_blink = now;
-        }
+        uint64_t now = time_us_64();
 
         if (now - last_status > 2000000) {
             dlog("KEY: %lu packets", (unsigned long)packets);
@@ -320,17 +317,14 @@ bool recovery_target_attached(void) {
 void recovery_pulses_only(uint32_t ms) {
     dlog("PULSE: %lu ms of 1 ms pulses for an already attached target", (unsigned long)ms);
     pulse_start();
+    led_task();
     sleep_ms(ms);
 }
 
 void recovery_init(void) {
-    gpio_init(LED_R);
-    gpio_set_dir(LED_R, GPIO_OUT);
-    gpio_init(LED_G);
-    gpio_set_dir(LED_G, GPIO_OUT);
-    gpio_init(LED_B);
-    gpio_set_dir(LED_B, GPIO_OUT);
-    rgb(false, false, false);
+    // Светодиод инициализируем ДО захвата PIO под key/pulse:
+    // led_init() занимает свободную SM на PIO0 (ожидаемо sm2).
+    led_init();
 
     gpio_init(PIN_DP);
     gpio_init(PIN_DM);
