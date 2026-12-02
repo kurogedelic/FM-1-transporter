@@ -39,3 +39,7 @@ void led_direct(uint8_t r, uint8_t g, uint8_t b);
 
 // Вернуть управление автоматной индикации после led_direct().
 void led_resume_auto(void);
+
+// Отложенная отправка кадра WS2812. Вызывать из цикла core 0.
+// На GPIO-платах пустая: hw_show() применяет цвет сразу.
+void led_flush(void);

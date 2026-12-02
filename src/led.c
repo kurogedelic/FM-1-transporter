@@ -1,5 +1,5 @@
 // Индикация Transporter: WS2812B (RP2040-Zero) или три GPIO-LED (XIAO/Probe).
-// Драйвер WS2812 занимает свободную SM на PIO0 (key=sm0, sof=sm1, led=sm2);
+// Драйвер WS2812 занимает свободную SM (key=sm0, sof=sm1 на PIO0);
 // PIO1 целиком отдан Pico-PIO-USB, его не трогаем.
 
 #include "led.h"
@@ -9,10 +9,6 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/pio.h"
-
-#if FM1T_LED_KIND_WS2812
-#include "ws2812.pio.h"
-#endif
 
 // Периоды мигания, мс (half-period: столько горит, столько не горит).
 #define BLINK_SLOW_MS 500     // состояния (2) и (3)
@@ -26,42 +22,43 @@ static bool direct_mode;           // true после led_direct()/rgb()
 static uint8_t direct_rgb[3];
 
 #if FM1T_LED_KIND_WS2812
-static PIO led_pio = pio0;
-static uint led_sm;
-static uint led_off;
-static bool led_ready;
+#include "pico/status_led.h"
 
-// WS2812B ждёт GRB старшим битом вперёд; autopull threshold 24, shift right.
-static inline uint32_t grb_word(uint8_t r, uint8_t g, uint8_t b) {
-    return ((uint32_t)g << 16 | (uint32_t)r << 8 | (uint32_t)b) << 8;
-}
+// status_led_init() вернула true: PIO/SM под WS2812 захвачены, можно слать кадры.
+static bool led_ready;
+// Флаг «нужно перерисовать» вместо блокирующей отправки в цикле ключа.
+static volatile bool led_dirty;
+// Цвет, ожидающий отправки из led_flush() (пишет core 1, читает core 0).
+static volatile uint8_t pending_rgb[3];
+// Последний реально отправленный цвет — чтобы не слать лишние кадры.
+static uint32_t led_last = 0xFFFFFFFFu;
+
+// WS2812B требует >=50 мкс низкого уровня между кадрами (RESET).
+// Без паузы подряд идущие кадры сливаются в цепочку и цвет отстаёт на кадр.
+#define WS_RESET_US 80
 
 static void ws_send(uint8_t r, uint8_t g, uint8_t b) {
     if (!led_ready) return;
-    // Блокирующая запись одного слова: 24 бита * 1.25 мкс = 30 мкс.
-    // Допустимо: вызывается не чаще раза в 100 мс и вне тайминг-критичных окон.
-    pio_sm_put_blocking(led_pio, led_sm, grb_word(r, g, b));
+    uint32_t color = PICO_COLORED_STATUS_LED_COLOR_FROM_RGB(r, g, b);
+    if (color == led_last) return;
+
+    // SDK кэширует состояние и шлёт кадр только при переходе off->on / on->off.
+    // Поэтому гасим явно, ждём RESET и лишь затем зажигаем нужным цветом.
+    // Вызывается только из led_flush() на core 0 — вне тайминг-критичных окон.
+    colored_status_led_set_state(false);              // кадр 0x000000
+    sleep_us(WS_RESET_US);                            // >=50 мкс низкого уровня
+    if (r || g || b) {
+        colored_status_led_set_on_with_color(color);  // кадр цвета
+    }
+    led_last = color;
 }
 #endif
 
 static void hw_init(void) {
 #if FM1T_LED_KIND_WS2812
-    led_off = pio_add_program(led_pio, &ws2812_program);
-    led_sm = pio_claim_unused_sm(led_pio, true);   // ожидаем sm2 на PIO0
-    pio_gpio_init(led_pio, WS2812_PIN);
-    gpio_set_drive_strength(WS2812_PIN, GPIO_DRIVE_STRENGTH_4MA);
-    gpio_set_slew_rate(WS2812_PIN, GPIO_SLEW_RATE_FAST);
-
-    pio_sm_config c = ws2812_program_get_default_config(led_off);
-    sm_config_set_set_pins(&c, WS2812_PIN, 1);
-    sm_config_set_out_pins(&c, WS2812_PIN, 1);
-    sm_config_set_sideset_pins(&c, WS2812_PIN);
-    sm_config_set_out_shift(&c, true, true, 24);   // shift right, autopull, 24 бита
-    // Ровно 15 тактов на бит при clk_sys=120 МГц -> PIO 12 МГц.
-    sm_config_set_clkdiv(&c, (float)clock_get_hz(clk_sys) / 12000000.0f);
-    pio_sm_init(led_pio, led_sm, led_off, &c);
-    pio_sm_set_enabled(led_pio, led_sm, true);
-    led_ready = true;
+    // status_led_init() занимает свободную SM под WS2812 и настраивает делитель.
+    // Вызывать ДО захвата PIO0 под key/pulse.
+    led_ready = status_led_init();
     ws_send(0, 0, 0);
 #else
     gpio_init(LED_R); gpio_set_dir(LED_R, GPIO_OUT);
@@ -72,9 +69,9 @@ static void hw_init(void) {
 
 static void hw_show(uint8_t r, uint8_t g, uint8_t b) {
 #if FM1T_LED_KIND_WS2812
-    ws_send(r, g, b);
+    pending_rgb[0] = r; pending_rgb[1] = g; pending_rgb[2] = b;
+    led_dirty = true;            // отправим из led_flush() вне тайминг-критичных окон
 #else
-    // Пороговая индикация: любой ненулевой канал -> полный ток светодиода.
     gpio_put(LED_R, LED_ON ? (r != 0) : (r == 0));
     gpio_put(LED_G, LED_ON ? (g != 0) : (g == 0));
     gpio_put(LED_B, LED_ON ? (b != 0) : (b == 0));
@@ -87,7 +84,20 @@ void led_init(void) {
     phase = false;
     direct_mode = false;
     next_toggle_us = time_us_64();
+#if FM1T_LED_KIND_WS2812
+    led_last = 0xFFFFFFFFu;      // форсируем первый кадр
+#endif
     hw_show(0, 0, 0);
+}
+
+// Вызывать из main-цикла core 0 (там нет требований к микросекундам).
+// На GPIO-платах hw_show() уже применил цвет, так что здесь делать нечего.
+void led_flush(void) {
+#if FM1T_LED_KIND_WS2812
+    if (!led_dirty) return;
+    led_dirty = false;
+    ws_send(pending_rgb[0], pending_rgb[1], pending_rgb[2]);
+#endif
 }
 
 void led_set_state(led_state_t st) {
@@ -95,7 +105,11 @@ void led_set_state(led_state_t st) {
     state = st;
     phase = false;
     direct_mode = false;
-    next_toggle_us = time_us_64();   // показать новую фазу немедленно
+    next_toggle_us = time_us_64();
+#if FM1T_LED_KIND_WS2812
+    led_last = 0xFFFFFFFFu;      // новое состояние обязано перерисоваться
+#endif
+    hw_show(0, 0, 0);
 }
 
 void led_direct(uint8_t r, uint8_t g, uint8_t b) {
@@ -127,12 +141,12 @@ void led_task(void) {
     switch (state) {
     case LED_ST_WRITING:                 // (1) прошивка идёт — ровный красный
         hw_show(v, 0, 0);
-        next_toggle_us = now + 200000ull;   // переподтверждаем цвет раз в 200 мс
+        next_toggle_us = now + 1000000ull;   // переподтверждаем цвет раз в 1 с
         return;
 
     case LED_ST_BOOT:                    // (5) UBOOT — ровный зелёный
         hw_show(0, v, 0);
-        next_toggle_us = now + 200000ull;
+        next_toggle_us = now + 1000000ull;
         return;
 
     case LED_ST_KEY_IDLE:                // (2) синий 500/500

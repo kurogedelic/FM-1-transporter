@@ -55,12 +55,6 @@
 static PIO pio = pio0;
 static uint sm_key, sm_sof, off_key, off_sof;
 
-void rgb(bool r, bool g, bool b) {
-    gpio_put(LED_R, LED_ON ? r : !r);
-    gpio_put(LED_G, LED_ON ? g : !g);
-    gpio_put(LED_B, LED_ON ? b : !b);
-}
-
 static void pad_setup(uint pin, enum gpio_drive_strength ds) {
     gpio_set_drive_strength(pin, ds);
     gpio_set_slew_rate(pin, GPIO_SLEW_RATE_SLOW);
@@ -183,7 +177,7 @@ static bool wait_dp_high(uint32_t timeout_ms) {
         } else {
             dm_highs = 0;
         }
-
+        led_task();
         sleep_us(50);
     }
 
@@ -263,7 +257,7 @@ void recovery_run(void) {
                  s == 1 ? "ACK (data line held low)" : "D+ high in gap (ACK missed?)",
                  (unsigned long)packets);
             // ACK получен, но INQUIRY ещё не пройден -> остаёмся в (4).
-            led_set_state(LED_ST_KEY_TARGET);
+            //led_set_state(LED_ST_KEY_TARGET);
             
             if (s == 2 || wait_dp_high(DP_HIGH_TIMEOUT_MS)) {
                 pulse_phase();
@@ -301,6 +295,7 @@ bool recovery_wait_detached(uint32_t timeout_ms) {
         } else {
             lows = 0;
         }
+        led_task();
         sleep_us(100);
     }
     return false;
@@ -317,15 +312,16 @@ bool recovery_target_attached(void) {
 void recovery_pulses_only(uint32_t ms) {
     dlog("PULSE: %lu ms of 1 ms pulses for an already attached target", (unsigned long)ms);
     pulse_start();
-    led_task();
-    sleep_ms(ms);
+    // Дробим ожидание, чтобы автомат индикации продолжал работать.
+    for (uint32_t left = ms; left; ) {
+        uint32_t chunk = left > 10 ? 10 : left;
+        sleep_ms(chunk);
+        led_task();
+        left -= chunk;
+    }
 }
 
 void recovery_init(void) {
-    // Светодиод инициализируем ДО захвата PIO под key/pulse:
-    // led_init() занимает свободную SM на PIO0 (ожидаемо sm2).
-    led_init();
-
     gpio_init(PIN_DP);
     gpio_init(PIN_DM);
     pad_setup(PIN_DP, GPIO_DRIVE_STRENGTH_2MA);
