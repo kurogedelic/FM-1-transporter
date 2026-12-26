@@ -34,6 +34,7 @@ a{color:inherit}
 <body>
 <main>
 <h1>FM-1 Transporter</h1>
+<p class="msg">BG02 round LCD badge (BR35)? Install the UF2 below, then use the <a href="bg02.html">BG02 page</a>.</p>
 
 <section class="step on" id="fw"><div class="head"><span class="n">↓</span>Firmware (first time / update)</div><div class="body">
 <p class="msg">Download the UF2 for your board from <a href="https://github.com/kurogedelic/FM-1-transporter/releases/latest" target="_blank" rel="noopener">Releases</a>. Hold BOOTSEL while plugging the board in, then choose the UF2. RP2040 boards only (XIAO RP2040, Pico, Debug Probe); for Pico 2, copy the UF2 to its drive.</p>
@@ -110,7 +111,11 @@ $('connect').onclick=async()=>{
     await port.open({baudRate:115200});
     writer=port.writable.getWriter();pump();
     if(await req('ping',1500)!=='PONG')throw Error('no reply');
+    // The Transporter remembers its last target chip; this page is for the FM-1 (WL82).
+    let c='';try{c=await req('chip wl82',1500)}catch{}
+    if(c.startsWith('ERR chip='))throw Error('Transporter busy with a BG02. Unplug it and retry.');
     say('s1','Connected','ok');go('s1');
+    if(/loader=1/.test(c)){say('s2','Loader already on the Transporter','ok');go('s2')}
   }catch(e){
     try{await writer?.releaseLock();await port?.close()}catch{}
     say('s1',(e.message==='timeout'?'Wrong port, pick the other one':e.message),'err');

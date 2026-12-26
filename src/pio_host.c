@@ -59,6 +59,9 @@ static CFG_TUSB_MEM_ALIGN msc_csw_t csw;
 void fm1_pio_host_start(void) {
     pio_usb_configuration_t cfg = PIO_USB_DEFAULT_CONFIG;
     cfg.pin_dp = PIN_DP;
+#if PIN_DM == PIN_DP - 1
+    cfg.pinout = PIO_USB_PINOUT_DMDP;
+#endif
     // PIO0 holds the recovery programs; give the host all of PIO1.
     cfg.pio_tx_num = 1;
     cfg.pio_rx_num = 1;
@@ -479,6 +482,19 @@ void fm1_pio_host_task(void) {
             uboot_ready = true;
             rgb(false, true, false);
             dlog("UBOOT READY: enumerated and answered INQUIRY via the PIO host.");
+            if (jl_cfg()->autostart_loader) {
+                // The BR35 ROM leaves UBOOT within a few seconds without
+                // commands, so start the host-uploaded loader at once;
+                // jl_keepalive holds it after.
+                jl_info_t inf;
+                if (jl_info(&inf)) {
+                    dlog("%s: loader up, key=%04X type=%u flash_id=%06lX", jl_cfg()->name,
+                         inf.chip_key, inf.dev_type, (unsigned long)inf.flash_id);
+                } else {
+                    dlog("%s: loader start / info failed%s", jl_cfg()->name,
+                         jl_have_loader() ? "" : " (no loader uploaded)");
+                }
+            }
         } else if (!mounted_addr) {
             // detached mid-attempt; tuh_umount_cb already stopped the loop
         } else if (inquiry_tries == 0) {

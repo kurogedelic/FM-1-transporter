@@ -9,6 +9,10 @@
 // GP5 only reads it through a buffer and cannot drive it, so D- is GP6.
 #define PIN_DP 4
 #define PIN_DM 6
+#elif FM1T_SWAP_DPDM
+// XIAO RP2040 with the data wires swapped in software: GP1/D7 = D+, GP0/D6 = D-.
+#define PIN_DP 1
+#define PIN_DM 0
 #else
 // Seeed XIAO RP2040: GP0/D6 -> FM-1 D+, GP1/D7 -> FM-1 D-, GND -> GND.
 #define PIN_DP 0

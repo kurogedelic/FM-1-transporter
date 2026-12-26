@@ -3,23 +3,51 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// JieLi WL82 UBOOT1.00 + wl82loader (LoaderV2), read-only subset.
+// JieLi UBOOT1.00 + LoaderV2 (WL82 / BR35), minimal subset.
 // See docs/PROTOCOL.md. Core 1 only.
 //
 // Writes are limited to whole 4 KiB sectors inside the application area
-// [JL_WRITE_MIN, JL_WRITE_END). Header/SPL/isd_config below 0x4000 and the
-// device data from 0x93000 up are refused here, whatever the host asks.
+// windows of the selected chip (below). Everything else is refused here,
+// whatever the host asks.
 // Deliberately absent: block/chip erase, chip-key write. RAM writes exist only
 // for the loader upload and the ROM-stage RAM-run calls below (RAM, never flash).
 
-#define JL_CHIP_KEY 0x980F
-#define JL_FLASH_ID 0x856014
-#define JL_FLASH_SIZE (1024u * 1024u)
+// Target chip, chosen at run time by the host (`chip wl82|br35`). The loader
+// blob is always uploaded by the host (`ldr`); none is built in.
+//   WL82 (FM-1, AC791N): key 980F, flash 856014 (1 MiB), wl82loader.bin,
+//        writes only in [0x4000, 0x93000).
+//   BR35 (BG02 badge, AC707N): key B165, flash 856015 (2 MiB), br35loader.bin,
+//        writes only in the app area [0x1000, 0xF7000) and the DG01 table's
+//        MODE area [0x126000, 0x1F7000) (data; stops short of RESFS/EXIF/BTIF).
+//        The header sector and VM are never written.
+typedef enum { JL_CHIP_WL82 = 0, JL_CHIP_BR35 = 1 } jl_chip_t;
+
+typedef struct {
+    const char *name;
+    uint32_t loader_addr;
+    uint32_t loader_size;
+    uint32_t flash_size;        // read bound
+    uint32_t w1_min, w1_end;    // writable windows, 4 KiB aligned
+    uint32_t w2_min, w2_end;
+    uint32_t handoff_pulse_ms;  // pulses after the ROM pull-up before the host starts
+    bool autostart_loader;      // start the loader as soon as UBOOT answers INQUIRY
+} jl_chip_cfg_t;
+
+#define JL_LOADER_MAX 27648     // largest loader blob (br35loader.bin)
+
+// Restores chip + uploaded loader kept in uninitialized RAM across the
+// transporter's own watchdog reboots (rekey, park, re-host). Call once at boot.
+void jl_boot_init(void);
+jl_chip_t jl_chip(void);
+const jl_chip_cfg_t *jl_cfg(void);
+// Selects the chip; drops an uploaded loader of the other chip. Refused while
+// the loader runs.
+bool jl_set_chip(jl_chip_t chip);
+bool jl_write_ok(uint32_t addr);
+
 #define JL_IO_SIZE 512          // loader upload and flash write chunk
 #define JL_READ_MAX 4096        // largest READ_FLASH we issue (see jl_read_chunk)
 #define JL_SECTOR_SIZE 0x1000
-#define JL_WRITE_MIN 0x4000
-#define JL_WRITE_END 0x93000
 
 typedef struct {
     uint16_t chip_key;
@@ -30,15 +58,13 @@ typedef struct {
 // Forget loader state (call on every new mount).
 void jl_reset(void);
 
-#define JL_LOADER_SIZE 24064    // wl82loader.bin
-
 // True once the host has uploaded the whole loader.
 bool jl_have_loader(void);
 
 // Stores a loader chunk; chunks must arrive in order, starting at off 0.
 bool jl_loader_load(uint32_t off, const uint8_t *data, uint32_t len);
 
-// Uploads wl82loader to RAM and jumps to it, once per mount.
+// Uploads the loader to RAM and jumps to it, once per mount.
 bool jl_ensure_loader(void);
 
 bool jl_info(jl_info_t *info);

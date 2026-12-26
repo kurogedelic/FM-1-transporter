@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FM-1 Transporter · BG02 badge</title>
+<style>
+:root{--bg:#f6f6f4;--fg:#1c1c1c;--mut:#8a8a85;--card:#fff;--line:#e3e3df;--acc:#1c1c1c;--ok:#2e8b57;--err:#c0392b}
+@media(prefers-color-scheme:dark){:root{--bg:#141414;--fg:#eee;--mut:#8d8d88;--card:#1d1d1d;--line:#2b2b2b;--acc:#eee;--ok:#5cc08a;--err:#e5736a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;display:flex;justify-content:center;padding:40px 16px}
+main{width:100%;max-width:460px}
+h1{font-size:18px;font-weight:600;margin:0 0 24px;letter-spacing:.02em}
+.step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-bottom:10px;opacity:.45}
+.step.on{opacity:1}.step.done{opacity:1}
+.head{display:flex;align-items:center;gap:12px;font-weight:600}
+.n{width:24px;height:24px;border-radius:50%;border:1.5px solid var(--mut);display:grid;place-items:center;font-size:12px;color:var(--mut);flex:none}
+.on .n{border-color:var(--acc);color:var(--acc)}
+.done .n{background:var(--ok);border-color:var(--ok);color:#fff}
+.body{display:none;margin:12px 0 0 36px}
+.on .body{display:block}
+.msg{color:var(--mut);margin:0 0 12px;font-size:14px}
+button,label.b{display:inline-block;background:var(--acc);color:var(--bg);border:0;border-radius:8px;padding:8px 16px;font:inherit;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+button.s{background:none;color:var(--fg);border:1px solid var(--line)}
+input[type=file]{display:none}
+progress{width:100%;height:6px;margin-top:12px;accent-color:var(--acc)}
+.st{margin-top:10px;font-size:13px;color:var(--mut);word-break:break-all}
+.st.ok{color:var(--ok)}.st.err{color:var(--err)}
+a{color:inherit}
+#fw{margin-bottom:24px}
+</style>
+</head>
+<body>
+<main>
+<h1>FM-1 Transporter · BG02 badge</h1>
+<p class="msg">For the BG02 round LCD badge (JieLi BR35 / AC707N). Back up the flash and install a custom firmware (<code>.ufw</code>). For the M-VAVE FM-1, use the <a href="./">FM-1 page</a>. Install the Transporter UF2 there first.</p>
+
+<section class="step on" id="s1"><div class="head"><span class="n">1</span>Connect</div><div class="body">
+<p class="msg">Wire the Transporter to the badge: D+, D-, GND (XIAO RP2040: D6 = D+, D7 = D-). Plug the Transporter in, then pick its second serial port.</p>
+<button id="connect">Connect</button><div class="st"></div></div></section>
+
+<section class="step" id="s2"><div class="head"><span class="n">2</span>Loader</div><div class="body">
+<p class="msg">Choose <code>br35loader.bin</code> (27648 bytes, from jl-uboot-tool with BR35 support, <code>data/loaderblobs/usb/</code>). It is not included here. It is sent to the Transporter's RAM, and kept in this browser if you allow it.</p>
+<label class="b">Choose file<input type="file" id="loader"></label> <button class="s" id="saved" hidden>Use saved loader</button>
+<div class="st"></div></div></section>
+
+<section class="step" id="s3"><div class="head"><span class="n">3</span>Badge</div><div class="body">
+<p class="msg"><b>Custom firmware already installed:</b> press Check, then hold a badge button for 8 s (the screen goes dark).<br>
+<b>Stock firmware, or a badge that does not boot:</b> power the badge off (unplug its 5 V, take the battery out), press Key mode, connect again, press Check, then power the badge on.</p>
+<button id="info">Check</button> <button class="s" id="rekey">Key mode</button><div class="st"></div></div></section>
+
+<section class="step" id="s4"><div class="head"><span class="n">4</span>Backup</div><div class="body">
+<p class="msg">Reads the whole 2 MB flash twice and saves it. Keep this file: it is the only way back to this unit's firmware (it holds the unit's MAC and keys; never write it to another badge).</p>
+<button id="dump">Back up</button> <label class="b" style="background:none;color:var(--fg);border:1px solid var(--line)">Use an earlier backup of this badge<input type="file" id="oldbk"></label>
+<progress value="0" max="1" hidden></progress><div class="st"></div></div></section>
+
+<section class="step" id="s5"><div class="head"><span class="n">5</span>Write</div><div class="body">
+<p class="msg">Choose <code>firmware-candidate.ufw</code>. Only changed sectors in 0x1000–0xF6FFF are written and verified. The header sector and the badge's data are left as they are.</p>
+<label class="b">Choose .ufw<input type="file" id="image" accept=".ufw,.bin"></label> <button id="write" disabled>Write</button>
+<progress value="0" max="1" hidden></progress><div class="st"></div></div></section>
+
+<section class="step" id="s6"><div class="head"><span class="n">6</span>Restart</div><div class="body">
+<p class="msg">Leaves boot mode and starts the new firmware.</p>
+<button id="run">Restart badge</button><div class="st"></div></div></section>
+</main>
+
+<script>
+const FLASH=0x200000, LO=0x1000, HI=0xF7000, SEC=4096, LDR=27648, UFW=0x400;
+const $=id=>document.getElementById(id), enc=new TextEncoder(), dec=new TextDecoder();
+let port, writer, buf=new Uint8Array(0), backup=null, image=null;
+
+const crcT=new Uint32Array(256).map((_,i)=>{let c=i;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;return c>>>0});
+const crc32=d=>{let c=~0;for(const b of d)c=crcT[(c^b)&255]^(c>>>8);return(~c)>>>0};
+const hex=n=>n.toString(16).toUpperCase().padStart(8,'0');
+const h6=n=>'0x'+n.toString(16).padStart(6,'0');
+
+function say(s,t,cls=''){const e=$(s).querySelector('.st');e.textContent=t;e.className='st '+cls}
+function go(s){$(s).classList.add('done');$(s).classList.remove('on');const n=$(s).nextElementSibling;if(n)n.classList.add('on')}
+function bar(s,v,max){const p=$(s).querySelector('progress');p.hidden=false;p.max=max;p.value=v}
+
+async function pump(){
+  const r=port.readable.getReader();
+  try{for(;;){const{value,done}=await r.read();if(done)break;const m=new Uint8Array(buf.length+value.length);m.set(buf);m.set(value,buf.length);buf=m}}catch{}
+}
+async function take(n,ms=30000){
+  const end=Date.now()+ms;
+  while(buf.length<n){if(Date.now()>end)throw Error('timeout');await new Promise(r=>setTimeout(r,2))}
+  const o=buf.slice(0,n);buf=buf.slice(n);return o;
+}
+async function line(ms=30000){
+  const end=Date.now()+ms;
+  for(;;){const i=buf.indexOf(10);if(i>=0){const l=dec.decode(buf.slice(0,i)).trim();buf=buf.slice(i+1);return l}
+    if(Date.now()>end)throw Error('timeout');await new Promise(r=>setTimeout(r,2))}
+}
+const send=async b=>{buf=new Uint8Array(0);await writer.write(b)};
+async function req(l,ms){await send(enc.encode(l+'\n'));return line(ms)}
+function cat(a,b){const o=new Uint8Array(a.length+b.length);o.set(a);o.set(b,a.length);return o}
+const same=(a,b)=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+
+async function readFlash(addr,len,prog){
+  const h=await req(`read 0x${addr.toString(16)} ${len}`);
+  if(!h.startsWith('DATA '))throw Error(h);
+  const out=new Uint8Array(len);
+  for(let o=0;o<len;){const n=Math.min(65536,len-o);out.set(await take(n),o);o+=n;prog&&prog(o)}
+  const e=await line();
+  if(e!=='END '+hex(crc32(out)))throw Error('read check failed: '+e);
+  return out;
+}
+function save(data,name){const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([data]));l.download=name;l.click()}
+const stamp=()=>new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);
+
+// The loader blob is not ours to ship: keep the user's own copy in this browser only.
+const KEY='fm1t-br35loader';
+function savedLoader(){try{const b=atob(localStorage.getItem(KEY)||'');if(b.length!==LDR)return null;return Uint8Array.from(b,c=>c.charCodeAt(0))}catch{return null}}
+
+$('connect').onclick=async()=>{
+  try{
+    port=await navigator.serial.requestPort();
+    await port.open({baudRate:115200});
+    writer=port.writable.getWriter();pump();
+    if(await req('ping',1500)!=='PONG')throw Error('no reply');
+    let c='';try{c=await req('chip br35',1500)}catch{}
+    if(!c.includes('chip='))throw Error('This Transporter firmware has no BG02 support. Install the latest UF2 (FM-1 page).');
+    if(!c.startsWith('OK'))throw Error('Transporter busy with an FM-1. Unplug it and retry.');
+    say('s1','Connected','ok');go('s1');
+    if(/loader=1/.test(c)){say('s2','Loader already on the Transporter','ok');go('s2')}
+  }catch(e){
+    try{await writer?.releaseLock();await port?.close()}catch{}
+    say('s1',(e.message==='timeout'?'Wrong port or old Transporter firmware. Pick the other port, or update the UF2.':e.message),'err');
+  }
+};
+
+async function sendLoader(d){
+  if(d.length!==LDR)throw Error(`Expected ${LDR} bytes, got ${d.length}`);
+  for(let o=0;o<d.length;o+=SEC){
+    const c=d.slice(o,o+SEC);
+    await send(cat(enc.encode(`ldr ${o} ${c.length} ${hex(crc32(c))}\n`),c));
+    const r=await line(5000);
+    if(r==='ERR loader-running'&&o===0)break;
+    if(r!=='OK')throw Error(r);
+  }
+  say('s2','Loaded','ok');go('s2');
+}
+if(savedLoader())$('saved').hidden=false;
+$('saved').onclick=async()=>{try{await sendLoader(savedLoader())}catch(x){say('s2',x.message,'err')}};
+$('loader').onchange=async e=>{
+  try{
+    const d=new Uint8Array(await e.target.files[0].arrayBuffer());
+    await sendLoader(d);
+    if(!savedLoader()&&confirm('Keep this loader in this browser for next time?')){
+      let s='';for(const b of d)s+=String.fromCharCode(b);localStorage.setItem(KEY,btoa(s));
+    }
+  }catch(x){say('s2',x.message,'err')}
+};
+
+$('info').onclick=async()=>{
+  try{
+    $('info').disabled=true;
+    say('s3','Waiting for the badge (hold a button 8 s, or power it on)…');
+    // While the Transporter keys, `status` is only answered once the badge shows up.
+    let st=await req('status',180000);
+    for(let i=0;i<60&&!/uboot=1/.test(st);i++){await new Promise(r=>setTimeout(r,500));st=await req('status')}
+    if(!/uboot=1/.test(st))throw Error('No boot mode. Try Key mode.');
+    const i=await req('info');
+    if(!i.startsWith('OK'))throw Error(i);
+    if(!/key=B165/.test(i)||!/id=856015/.test(i))throw Error('Not a BG02 (BR35, 2 MB): '+i);
+    say('s3','BG02 in boot mode: '+i.slice(3),'ok');go('s3');
+  }catch(e){say('s3',e.message==='timeout'?'Nothing showed up. Check the wiring, or try Key mode.':e.message,'err')}
+  finally{$('info').disabled=false}
+};
+$('rekey').onclick=async()=>{
+  try{await req('rekey',3000)}catch{}
+  say('s3','Transporter restarted in key mode. Press Connect again, then Check, then power the badge on.');
+  try{await writer.releaseLock();await port.close()}catch{}
+  $('s1').classList.replace('done','on');
+};
+
+$('dump').onclick=async()=>{
+  try{
+    $('dump').disabled=true;
+    const t0=Date.now();
+    const a=await readFlash(0,FLASH,o=>bar('s4',o,FLASH*2));
+    const b=await readFlash(0,FLASH,o=>bar('s4',FLASH+o,FLASH*2));
+    if(!same(a,b))throw Error('The two reads differ. Check the wiring and retry.');
+    backup=a;
+    const name=`bg02-backup-${stamp()}.bin`;save(a,name);
+    say('s4',`Saved ${name} (crc32 ${hex(crc32(a))}, ${((Date.now()-t0)/1000).toFixed(0)} s)`,'ok');go('s4');
+  }catch(e){say('s4',e.message,'err');$('dump').disabled=false}
+};
+$('oldbk').onchange=async e=>{
+  try{
+    const d=new Uint8Array(await e.target.files[0].arrayBuffer());
+    if(d.length!==FLASH)throw Error('A backup is exactly 2 MB');
+    say('s4','Comparing with the badge…');
+    const now=await readFlash(0,FLASH,o=>bar('s4',o,FLASH));
+    if(!same(now.subarray(0,HI),d.subarray(0,HI)))throw Error('This backup is not from this badge, or the badge changed since. Make a new backup.');
+    backup=now;say('s4','Backup matches this badge','ok');go('s4');
+  }catch(x){say('s4',x.message,'err')}
+};
+
+$('image').onchange=async e=>{
+  const f=e.target.files[0], d=new Uint8Array(await f.arrayBuffer());
+  if(d.length===HI)image=d;
+  else if(/\.ufw$/i.test(f.name)&&d.length>=UFW+HI)image=d.slice(UFW,UFW+HI);
+  else{say('s5',`Not a BG02 .ufw (${d.length} bytes)`,'err');return}
+  $('write').disabled=false;say('s5',`${f.name}: ${HI.toString(16)} bytes of flash image`);
+};
+$('write').onclick=async()=>{
+  try{
+    $('write').disabled=true;
+    say('s5','Reading the flash…');
+    const now=await readFlash(0,FLASH,o=>bar('s5',o,FLASH));
+    if(!same(now,backup))throw Error('Flash changed since the backup. Back up again.');
+    if(!same(image.subarray(0,0x40),now.subarray(0,0x40))&&
+       !confirm('The firmware header differs from the badge header (normal for badges from 2026-12). The badge keeps its own header sector. Continue?')){$('write').disabled=false;return}
+    const todo=[];
+    for(let a=LO;a<HI;a+=SEC)if(!same(now.subarray(a,a+SEC),image.subarray(a,a+SEC)))todo.push(a);
+    if(!todo.length){say('s5','Already up to date','ok');go('s5');return}
+    if(!confirm(`Write ${todo.length} sectors?`)){$('write').disabled=false;return}
+    const t0=Date.now();
+    for(const[i,a]of todo.entries()){
+      const c=image.slice(a,a+SEC);
+      await send(cat(enc.encode(`wsec 0x${a.toString(16)} ${hex(crc32(c))}\n`),c));
+      const r=await line(20000);if(r!=='OK')throw Error(`Sector ${h6(a)}: ${r}`);
+      bar('s5',i+1,todo.length);say('s5',`Writing ${i+1}/${todo.length}`);
+    }
+    say('s5','Verifying…');
+    const fin=await readFlash(0,FLASH,o=>bar('s5',o,FLASH));
+    const exp=cat(cat(now.subarray(0,LO),image.subarray(LO,HI)),now.subarray(HI));
+    if(!same(fin,exp))throw Error('Verify failed. Keep the badge powered and write again.');
+    say('s5',`Written and verified: ${todo.length} sectors in ${((Date.now()-t0)/1000).toFixed(0)} s`,'ok');go('s5');
+  }catch(e){say('s5',e.message,'err');$('write').disabled=false}
+};
+
+$('run').onclick=async()=>{
+  try{const r=await req('runapp',5000);if(r!=='OK')throw Error(r);say('s6','The badge is starting. You can disconnect it.','ok');go('s6')}
+  catch(e){say('s6',e.message+'. Power-cycle the badge instead.','err')}
+};
+
+if(!('serial' in navigator))say('s1','Use Chrome or Edge (Web Serial)','err');
+</script>
+</body>
+</html>

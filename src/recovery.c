@@ -20,6 +20,7 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 
+#include "jieli_uboot.h"
 #include "log.h"
 #include "usb_key.pio.h"
 
@@ -37,7 +38,7 @@
 #endif
 
 // The key program sets both bus pins' directions with one immediate.
-#if PIN_DM == PIN_DP + 1
+#if PIN_DM == PIN_DP + 1 || PIN_DM == PIN_DP - 1
 #define KEY_PROGRAM usb_key_pp_program
 #define KEY_CONFIG usb_key_pp_program_get_default_config
 #elif PIN_DM == PIN_DP + 2
@@ -56,7 +57,9 @@
 #define DP_HIGH_TIMEOUT_MS 500
 #define PULSE_SAMPLE_US 100
 #define PULSE_LOW_SAMPLES 3         // 300 us low = not just one of our 4 us pulses
-#define HANDOFF_PULSE_MS 6000       // matches every proven run; try lower once M0 works
+// Handoff after the ROM pull-up: jl_cfg()->handoff_pulse_ms, read when the
+// pulses start, so the host can still pick the chip while we key.
+#define HANDOFF_PULSE_MS (jl_cfg()->handoff_pulse_ms)
 #define CAL_DONE_MIN_MS 1000        // a D+ drop after this long under pulses = calibration done
 
 static PIO pio = pio0;
@@ -109,7 +112,8 @@ static void key_start(void) {
     pio_sm_set_enabled(pio, sm_key, false);
 
     pio_sm_config c = KEY_CONFIG(off_key);
-    sm_config_set_set_pins(&c, PIN_DP, PIN_DM - PIN_DP + 1);
+    sm_config_set_set_pins(&c, PIN_DP < PIN_DM ? PIN_DP : PIN_DM,
+                           (PIN_DP < PIN_DM ? PIN_DM - PIN_DP : PIN_DP - PIN_DM) + 1);
     sm_config_set_out_pins(&c, PIN_DM, 1);
     sm_config_set_sideset_pins(&c, PIN_DP);
     sm_config_set_out_shift(&c, false, false, 32);
@@ -230,7 +234,7 @@ static void pulse_phase(void) {
         }
 
         if (elapsed_us >= (uint64_t)HANDOFF_PULSE_MS * 1000) {
-            dlog("PULSE: %d ms of pulses, D+=%d - handing off", HANDOFF_PULSE_MS, dp());
+            dlog("PULSE: %lu ms of pulses, D+=%d - handing off", (unsigned long)HANDOFF_PULSE_MS, dp());
             return;
         }
     }

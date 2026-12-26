@@ -42,6 +42,29 @@ python3 tools/fm1t.py --loader wl82loader.bin write --package FM-1_vNN.fwsc --re
 
 `--write` なしの `write` は確認のみです。FM-1 のファームが壊れている場合は `fm1t.py rekey` を実行してから FM-1 の電源を入れます。その他は `fm1t.py --help` を参照してください。
 
+## BG02 バッジ(JieLi BR35 / AC707N)
+
+**実機では未確認です。** ビルドは通りますが、吸い出しと書き込みは実機で試していません。
+
+同じ Transporter と UF2 で、丸型液晶バッジ **BG02** も読み書きできます。ウェブアプリの
+**[BG02 ページ](https://kurogedelic.github.io/FM-1-transporter/web/bg02.html)** を開いてください。
+
+- 配線: D+、D-、GND をバッジの D+/D- パッドへ(XIAO RP2040: D6 = D+、D7 = D-)。
+- ローダー: BR35 対応の jl-uboot-tool(HeikkiRadu 版など、`data/loaderblobs/usb/`)の `br35loader.bin`。
+  このリポジトリには同梱していません。使うときにボードの RAM へ送ります。
+- ブートモード: カスタムファームのバッジはボタンを 8 秒押すと入ります。純正ファームのバッジは
+  **Key mode** を押してからバッジの電源を入れます。
+- 書き込むのは `0x1000`〜`0xF7000`(ファーム)と `0x126000`〜`0x1F7000`(データ)だけです。ヘッダセクタと
+  機器データには書きません。ウェブページは `firmware-candidate.ufw`(`ufw[0x400:0x400+0xF7000]`)を書きます。
+
+```bash
+python3 tools/fm1t.py --chip br35 --loader br35loader.bin dump bg02-backup.bin
+python3 tools/fm1t.py --chip br35 --loader br35loader.bin br35-write firmware-candidate.ufw          # 確認のみ
+python3 tools/fm1t.py --chip br35 --loader br35loader.bin br35-write firmware-candidate.ufw --write --run
+```
+
+`br35-write` は書き込む前にフラッシュ全体を 2 回読み、バックアップとして保存します。
+
 ## ビルド
 
 pico-sdk 2.2.0、ARM GCC、CMake が必要です。
@@ -57,7 +80,7 @@ Pico は `-DPICO_BOARD=pico`、Pico 2 は `-DPICO_BOARD=pico2`、Debug Probe は
 ## 注意事項
 
 - 自己責任で使用してください。書き込む前に必ずダンプを保存してください。
-- 書き込むのは `0x4000`–`0x93000` だけです。
+- FM-1 で書き込むのは `0x4000`–`0x93000` だけです(BG02 は上の節を参照)。
 - 作業後は、USB で使う前に FM-1 の電源を入れ直してください。
 - M-VAVE・JieLi とは無関係です。
 

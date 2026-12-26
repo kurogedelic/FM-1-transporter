@@ -35,9 +35,42 @@ static volatile uint32_t tx_tail;   // core 0
 
 static uint8_t __attribute__((aligned(4))) io[JL_READ_MAX];
 
+static bool rx_ldr;         // the payload being collected belongs to `ldr`
+static char ldr_line[LINE_MAX];
+
+static uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t len);
+
 //--------------------------------------------------------------------+
 // core 0
 //--------------------------------------------------------------------+
+
+// ldr <off> <len> <crc32>: payload in sector[0..len). Core 0 only touches the
+// loader buffer while the loader is not running (core 1 reads it only to
+// upload it, which sets loader_running first).
+static void ldr_core0(void) {
+    char *argv[4] = {0};
+    int argc = 0;
+    char *save = NULL;      // strtok_r: core 1 may be inside strtok() right now
+    for (char *tok = strtok_r(ldr_line, " ", &save); tok && argc < 4;
+         tok = strtok_r(NULL, " ", &save)) {
+        argv[argc++] = tok;
+    }
+    char r[40];
+    uint32_t len = argc == 4 ? strtoul(argv[2], NULL, 0) : 0;
+    uint32_t got = crc32_update(0, sector, len);
+    if (argc != 4) {
+        snprintf(r, sizeof(r), "ERR args\n");
+    } else if (got != strtoul(argv[3], NULL, 16)) {
+        snprintf(r, sizeof(r), "ERR crc %08lX\n", (unsigned long)got);
+    } else if (jl_loader_running()) {
+        snprintf(r, sizeof(r), "ERR loader-running\n");
+    } else {
+        snprintf(r, sizeof(r), jl_loader_load(strtoul(argv[1], NULL, 0), sector, len)
+                 ? "OK\n" : "ERR loader-range\n");
+    }
+    tud_cdc_n_write_str(DATA_ITF, r);
+    tud_cdc_n_write_flush(DATA_ITF);
+}
 
 void fm1_proto_rx(const char *buf, unsigned len) {
     for (unsigned i = 0; i < len; i++) {
@@ -49,6 +82,14 @@ void fm1_proto_rx(const char *buf, unsigned len) {
             i += n - 1;
             if (sector_fill == rx_expect) {
                 rx_binary = false;
+                if (rx_ldr) {
+                    // Handled here, on core 0: core 1 is busy keying the target
+                    // until it answers, and the BR35 ROM needs the loader the
+                    // moment it does.
+                    rx_ldr = false;
+                    ldr_core0();
+                    continue;
+                }
                 __dmb();
                 req_pending = true;     // req already holds the wsec line
             }
@@ -67,6 +108,27 @@ void fm1_proto_rx(const char *buf, unsigned len) {
             tud_cdc_n_write_str(DATA_ITF, "OK rekey\n");
             tud_cdc_n_write_flush(DATA_ITF);
             fm1_rekey();
+            continue;
+        }
+        if (!strcmp(rx_line, "park")) {
+            extern void fm1_park(void);
+            tud_cdc_n_write_str(DATA_ITF, "OK park\n");
+            tud_cdc_n_write_flush(DATA_ITF);
+            fm1_park();
+            continue;
+        }
+        if (!strncmp(rx_line, "chip", 4) && (rx_line[4] == 0 || rx_line[4] == ' ')) {
+            // chip [wl82|br35]: answered here too, so it works while keying.
+            const char *a = rx_line[4] ? rx_line + 5 : "";
+            bool ok = true;
+            if (!strcmp(a, "wl82")) ok = jl_set_chip(JL_CHIP_WL82);
+            else if (!strcmp(a, "br35")) ok = jl_set_chip(JL_CHIP_BR35);
+            else if (*a) ok = false;
+            char r[48];
+            snprintf(r, sizeof(r), "%s chip=%s loader=%d\n", ok ? "OK" : "ERR", jl_cfg()->name,
+                     jl_have_loader());
+            tud_cdc_n_write_str(DATA_ITF, r);
+            tud_cdc_n_write_flush(DATA_ITF);
             continue;
         }
         if (!strcmp(rx_line, "ping")) {
@@ -89,9 +151,11 @@ void fm1_proto_rx(const char *buf, unsigned len) {
             char *a = strchr(rx_line + 4, ' ');
             unsigned long n = a ? strtoul(a + 1, NULL, 0) : 0;
             if (n >= 1 && n <= JL_SECTOR_SIZE) {
+                memcpy(ldr_line, rx_line, sizeof(ldr_line));
                 sector_fill = 0;
                 rx_expect = (unsigned)n;
                 rx_binary = true;
+                rx_ldr = true;
                 continue;
             }
         }
@@ -187,7 +251,7 @@ static void do_write_sector(uint32_t addr, uint32_t crc) {
         tx_line("ERR crc %08lX", (unsigned long)got);
         return;
     }
-    if (addr < JL_WRITE_MIN || addr >= JL_WRITE_END || (addr % JL_SECTOR_SIZE)) {
+    if (!jl_write_ok(addr)) {
         tx_line("ERR range");
         return;
     }
@@ -196,7 +260,8 @@ static void do_write_sector(uint32_t addr, uint32_t crc) {
 }
 
 static void do_read(uint32_t addr, uint32_t len) {
-    if (len == 0 || addr >= JL_FLASH_SIZE || len > JL_FLASH_SIZE - addr) {
+    uint32_t fsz = jl_cfg()->flash_size;
+    if (len == 0 || addr >= fsz || len > fsz - addr) {
         tx_line("ERR range");
         return;
     }
@@ -289,20 +354,6 @@ static void do_memr(uint32_t addr, uint32_t len) {
     tx_line("END %08lX", (unsigned long)crc32_update(0, io, len));
 }
 
-// ldr <off> <len> <crc32>: payload already in sector[0..len)
-static void do_ldr(uint32_t off, uint32_t len, uint32_t crc) {
-    uint32_t got = crc32_update(0, sector, len);
-    if (got != crc) {
-        tx_line("ERR crc %08lX", (unsigned long)got);
-        return;
-    }
-    if (jl_loader_running()) {
-        tx_line("ERR loader-running");
-        return;
-    }
-    tx_line(jl_loader_load(off, sector, len) ? "OK" : "ERR loader-range");
-}
-
 // jump <addr> <arg>: call RAM code through the ROM; it must return (< ~2 s)
 static void do_jump(uint32_t addr, uint32_t arg) {
     if (jl_loader_running()) {
@@ -335,8 +386,8 @@ void fm1_proto_poll(void) {
     if (!argc) return;
 
     if (!strcmp(argv[0], "status")) {
-        tx_line("OK uboot=%d v15=%d loader=%d loader_running=%d", fm1_host_uboot_ready(),
-                fm1_host_v15_mounted(), jl_have_loader(), jl_loader_running());
+        tx_line("OK uboot=%d v15=%d loader=%d loader_running=%d chip=%s", fm1_host_uboot_ready(),
+                fm1_host_v15_mounted(), jl_have_loader(), jl_loader_running(), jl_cfg()->name);
     } else if (!strcmp(argv[0], "uboot")) {
         if (fm1_host_uboot_ready()) {
             tx_line("OK uboot");
@@ -364,16 +415,19 @@ void fm1_proto_poll(void) {
             do_read(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0));
         }
     } else if (!strcmp(argv[0], "runapp")) {
-        tx_line(jl_run_app() ? "OK" : "ERR no-loader");
+        bool ok = jl_run_app();
+        tx_line(ok ? "OK" : "ERR no-loader");
+        if (ok) {
+            extern void fm1_park(void);
+            sleep_ms(100);          // let core 0 send the reply
+            fm1_park();
+        }
     } else if (!strcmp(argv[0], "wsec") && argc == 3) {
         if (!fm1_host_uboot_ready()) {
             tx_line("ERR no-uboot");
         } else {
             do_write_sector(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 16));
         }
-    } else if (!strcmp(argv[0], "ldr") && argc == 4) {
-        do_ldr(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0),
-               strtoul(argv[3], NULL, 16));
     } else if (!strcmp(argv[0], "memw") && argc == 4) {
         if (!fm1_host_uboot_ready()) {
             tx_line("ERR no-uboot");

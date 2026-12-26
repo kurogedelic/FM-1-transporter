@@ -42,6 +42,30 @@ python3 tools/fm1t.py --loader wl82loader.bin write --package FM-1_vNN.fwsc --re
 
 Without `--write`, `write` only checks. If the FM-1 has no working firmware, run `fm1t.py rekey`, then power the FM-1 on. See `fm1t.py --help` for the rest.
 
+## BG02 badge (JieLi BR35 / AC707N)
+
+**Not tested on a badge yet.** It builds; reading and writing have not been run on hardware.
+
+The same Transporter and UF2 also read and write the **BG02** round LCD badge. Open the
+**[BG02 page](https://kurogedelic.github.io/FM-1-transporter/web/bg02.html)** of the web app.
+
+- Wiring: D+, D-, GND to the badge's D+/D- pads (XIAO RP2040: D6 = D+, D7 = D-).
+- Loader: `br35loader.bin` from a jl-uboot-tool with BR35 support (e.g. HeikkiRadu's fork,
+  `data/loaderblobs/usb/`). Not included here; it is sent to the board's RAM at run time.
+- Boot mode: a badge running the custom firmware enters it when you hold a button for 8 s. A
+  badge on stock firmware: **Key mode**, then power the badge on.
+- Writes cover `0x1000`–`0xF7000` (firmware) and `0x126000`–`0x1F7000` (data) only. The header
+  sector and the device data are never written. The web page writes `firmware-candidate.ufw`
+  (`ufw[0x400:0x400+0xF7000]`).
+
+```bash
+python3 tools/fm1t.py --chip br35 --loader br35loader.bin dump bg02-backup.bin
+python3 tools/fm1t.py --chip br35 --loader br35loader.bin br35-write firmware-candidate.ufw          # dry run
+python3 tools/fm1t.py --chip br35 --loader br35loader.bin br35-write firmware-candidate.ufw --write --run
+```
+
+`br35-write` reads the whole flash twice and saves it as a backup before it writes anything.
+
 ## Build
 
 pico-sdk 2.2.0, ARM GCC and CMake.
@@ -57,7 +81,7 @@ Pico: `-DPICO_BOARD=pico`. Pico 2: `-DPICO_BOARD=pico2`. Debug Probe: `-DFM1T_BO
 ## Cautions
 
 - Use at your own risk. Always keep a dump before writing.
-- Only `0x4000`–`0x93000` is ever written.
+- FM-1: only `0x4000`–`0x93000` is ever written (BG02: see above).
 - After a session, power-cycle the FM-1 before using it over USB.
 - Not affiliated with M-VAVE or JieLi.
 

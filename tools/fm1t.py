@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fm1t - Mac-side client for the FM-1 Transporter data channel.
 
-    fm1t.py [--loader wl82loader.bin] status
+    fm1t.py [--chip wl82|br35] [--loader <chip>loader.bin] status
     fm1t.py uboot          (stock V15 -> UBOOT via the USB-MIDI soft key)
     fm1t.py rekey          (reboot the transporter into USB_KEY mode)
     fm1t.py runapp         (leave UBOOT and boot the installed firmware)
@@ -10,6 +10,9 @@
     fm1t.py write --package FM-1_vNN.fwsc --ref earlier-dump.bin [--write]
     fm1t.py selftest-write --ref earlier-dump.bin --sector 0x92000 [--write]
     fm1t.py ramrun IMAGE.bin [--addr 0x1C02000] [--clear A:N] [--poke A:V] [--read A:N]
+    fm1t.py --chip br35 --loader br35loader.bin dump bg02.bin
+    fm1t.py --chip br35 --loader br35loader.bin br35-write firmware-candidate.ufw [--write]
+    fm1t.py --chip br35 --loader br35loader.bin br35-data BLOB --addr 0x126000 [--write]
 
 `write` is a dry run unless --write is given:
   1. the package must be the stock V15 FM-1.fwsc (pinned SHA-256; get it from
@@ -38,6 +41,7 @@ import zlib
 import serial
 
 FLASH_SIZE = 0x100000
+CHIP = "wl82"
 
 
 def find_port(explicit=None):
@@ -70,32 +74,50 @@ def request(s, line, timeout=30):
     return reply
 
 
-LOADER_SIZE = 24064
+LOADER_SIZE = {"wl82": 24064, "br35": 27648}
 
 
-def upload_loader(s, path):
+def upload_loader(s, path, chip="wl82"):
     data = open(path, "rb").read()
-    if len(data) != LOADER_SIZE:
-        sys.exit(f"fm1t: {path} is {len(data)} bytes, expected {LOADER_SIZE}")
+    if len(data) != LOADER_SIZE[chip]:
+        sys.exit(f"fm1t: {path} is {len(data)} bytes, expected {LOADER_SIZE[chip]} "
+                 f"({chip}loader.bin)")
     for off in range(0, len(data), 4096):
         chunk = data[off:off + 4096]
         s.reset_input_buffer()
         s.write(f"ldr {off} {len(chunk)} {zlib.crc32(chunk) & 0xFFFFFFFF:08X}\n".encode() + chunk)
         s.timeout = 5
         reply = s.readline().decode(errors="replace").strip()
+        if reply == "ERR loader-running" and off == 0:
+            return      # already uploaded and running on the target
         if reply != "OK":
             sys.exit(f"fm1t: loader upload failed at {off}: {reply or 'no reply'}")
 
 
-def status(s):
-    reply = request(s, "status")
+def status(s, timeout=30):
+    reply = request(s, "status", timeout=timeout)
     if not reply.startswith("OK"):
         sys.exit(f"fm1t: {reply}")
     return dict(kv.split("=") for kv in reply.split()[1:])
 
 
 def ensure_uboot(s, timeout=20):
-    """Make sure the FM-1 sits in UBOOT, using the soft key on stock V15."""
+    """Make sure the FM-1 sits in UBOOT, using the soft key on stock V15.
+    BR35 badge: wait for it (button hold on the custom firmware, or power-on
+    while the transporter keys)."""
+    if CHIP == "br35":
+        print("waiting for the badge in UBOOT (custom firmware: hold a button 8 s; "
+              "otherwise power the badge on now) ...", flush=True)
+        # While the transporter keys, `status` is answered only once the badge
+        # attaches, so one long request does the waiting.
+        st = status(s, timeout=180)
+        deadline = time.time() + 30
+        while st["uboot"] != "1" and time.time() < deadline:
+            time.sleep(0.5)
+            st = status(s)
+        if st["uboot"] != "1":
+            sys.exit("fm1t: no UBOOT; run `fm1t.py --chip br35 rekey`, then power-cycle the badge")
+        return
     st = status(s)
     if st["uboot"] == "1":
         return
@@ -129,7 +151,8 @@ def cmd_runapp(s, _):
 
 def cmd_rekey(s, _):
     print(request(s, "rekey"))
-    print("transporter rebooting into USB_KEY mode; power-cycle the FM-1 now")
+    print("transporter rebooting into USB_KEY mode; power-cycle the target now "
+          "(chip and loader are kept)")
 
 
 def cmd_info(s, _):
@@ -138,8 +161,9 @@ def cmd_info(s, _):
     print(reply)
     if reply.startswith("OK"):
         fields = dict(kv.split("=") for kv in reply.split()[1:])
-        ok = fields.get("key") == "980F" and fields.get("id") == "856014"
-        print("expected WL82 key 980F and flash 856014:", "yes" if ok else "NO")
+        key, fid = {"wl82": ("980F", "856014"), "br35": ("B165", "856015")}[_.chip]
+        ok = fields.get("key") == key and fields.get("id") == fid
+        print(f"expected {_.chip.upper()} key {key} and flash {fid}:", "yes" if ok else "NO")
 
 
 def read_flash(s, addr, length, progress=True):
@@ -319,6 +343,114 @@ def cmd_write(s, args):
         sys.exit("fm1t: final read DIFFERS in sectors " + " ".join(f"{a:#07x}" for a in bad))
 
 
+BR35_SIZE = 0x200000
+BR35_WMIN, BR35_WEND = 0x1000, 0xF7000
+UFW_FLASH_OFF = 0x400      # firmware-candidate.ufw: flash image from 0 starts here
+
+
+def br35_image(path):
+    """Flash image of [0, 0xF7000) from a .ufw (ufw[0x400:0x400+0xF7000], already
+    chip-key scrambled by the SDK) or from a raw 0xF7000-byte image."""
+    raw = open(path, "rb").read()
+    if len(raw) == BR35_WEND:
+        return raw
+    if path.lower().endswith(".ufw") and len(raw) >= UFW_FLASH_OFF + BR35_WEND:
+        return raw[UFW_FLASH_OFF:UFW_FLASH_OFF + BR35_WEND]
+    sys.exit(f"fm1t: {path}: expected a .ufw or a {BR35_WEND:#x}-byte image, got {len(raw)} bytes")
+
+
+def br35_check(s):
+    ensure_uboot(s)
+    reply = request(s, "info")
+    print(reply)
+    f = dict(kv.split("=") for kv in reply.split()[1:]) if reply.startswith("OK") else {}
+    if f.get("key") != "B165" or f.get("id") != "856015":
+        sys.exit("fm1t: not the BR35 badge (key B165 / flash 856015); aborting")
+
+
+def cmd_br35_write(s, args):
+    """Write firmware [0x1000, 0xF7000) to a BR35 badge: a fresh full read is
+    saved as a backup first, then only differing sectors are written (sector 0,
+    the header, is never touched), then a full read-back."""
+    img = br35_image(args.image)
+    br35_check(s)
+    print("reading full flash ...")
+    now = read_flash(s, 0, BR35_SIZE)
+    again = read_flash(s, 0, BR35_SIZE)
+    if again != now:
+        sys.exit("fm1t: two full reads differ; check the wiring and retry")
+    bk = args.backup or time.strftime("bg02-backup-%Y%m%d-%H%M%S.bin")
+    with open(bk, "wb") as f:
+        f.write(now)
+    print(f"backup saved: {bk} (crc32 {zlib.crc32(now) & 0xFFFFFFFF:08X})")
+    if args.ref:
+        ref = open(args.ref, "rb").read()
+        bad = [a for a in range(0, min(len(ref), BR35_SIZE), SECTOR) if now[a:a + SECTOR] != ref[a:a + SECTOR]]
+        if bad:
+            print("note: live flash differs from --ref in " + " ".join(f"{a:#07x}" for a in bad[:20]))
+            if any(a < BR35_WEND for a in bad) and not args.force:
+                sys.exit("fm1t: app area differs from --ref; pass --force to write anyway")
+    if img[:0x40] != now[:0x40]:
+        print("note: the image's flash header differs from the badge's (2026-12 lot badges are laid "
+              "out for 2 MiB); the badge keeps its own header sector")
+        if not args.allow_header_diff:
+            sys.exit("fm1t: add --allow-header-diff to write anyway")
+    diff = [a for a in range(BR35_WMIN, BR35_WEND, SECTOR) if img[a:a + SECTOR] != now[a:a + SECTOR]]
+    print(f"{len(diff)} sectors to write")
+    if not args.write:
+        print("dry run: nothing written (add --write)")
+        return
+    t0 = time.time()
+    for i, a in enumerate(diff):
+        reply = write_sector(s, a, img[a:a + SECTOR])
+        print(f"\r  {i + 1}/{len(diff)} {a:#07x}: {reply}   ", end="", flush=True)
+        if reply != "OK":
+            print()
+            sys.exit("fm1t: sector write failed; badge stays in UBOOT, re-run to retry")
+    print(f"\nwritten in {time.time() - t0:.1f} s; final full read ...")
+    final = read_flash(s, 0, BR35_SIZE)
+    expect = now[:BR35_WMIN] + img[BR35_WMIN:] + now[BR35_WEND:]
+    if final == expect:
+        print("final read EQUALS the expected image")
+    else:
+        bad = [a for a in range(0, BR35_SIZE, SECTOR) if final[a:a + SECTOR] != expect[a:a + SECTOR]]
+        sys.exit("fm1t: final read DIFFERS in " + " ".join(f"{a:#07x}" for a in bad))
+    if args.run:
+        print(request(s, "runapp"))
+
+
+BR35_DMIN, BR35_DEND = 0x126000, 0x1F7000
+
+
+def cmd_br35_data(s, args):
+    """Write a data blob into the BR35 MODE area [0x126000, 0x1F7000): only the
+    4 KiB sectors whose content changes, then read the range back."""
+    blob = open(args.blob, "rb").read()
+    a0 = args.addr
+    n = (len(blob) + SECTOR - 1) // SECTOR * SECTOR
+    if a0 % SECTOR or a0 < BR35_DMIN or a0 + n > BR35_DEND:
+        sys.exit(f"fm1t: blob {len(blob)} B at {a0:#x} is outside MODE {BR35_DMIN:#x}-{BR35_DEND:#x}")
+    br35_check(s)
+    now = read_flash(s, a0, n, progress=False)
+    img = blob + now[len(blob):n]          # keep the tail of the last sector
+    diff = [o for o in range(0, n, SECTOR) if img[o:o + SECTOR] != now[o:o + SECTOR]]
+    print(f"data {len(blob)} B at {a0:#x}: {len(diff)} of {n // SECTOR} sectors to write")
+    if not args.write:
+        print("dry run (add --write)")
+        return
+    t0 = time.time()
+    for i, o in enumerate(diff):
+        reply = write_sector(s, a0 + o, img[o:o + SECTOR])
+        print(f"\r  {i + 1}/{len(diff)} {a0 + o:#07x}: {reply}   ", end="", flush=True)
+        if reply != "OK":
+            print()
+            sys.exit("fm1t: sector write failed")
+    back = read_flash(s, a0, n, progress=False)
+    print(f"\nwritten in {time.time() - t0:.1f} s; read-back {'EQUALS' if back == img else 'DIFFERS'}")
+    if back != img:
+        sys.exit(1)
+
+
 def write_sector(s, a, sec):
     s.reset_input_buffer()
     s.write(f"wsec {a:#x} {zlib.crc32(sec) & 0xFFFFFFFF:08X}\n".encode() + sec)
@@ -435,9 +567,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", help="data port (default: probe /dev/cu.usbmodem*)")
+    ap.add_argument("--chip", choices=["wl82", "br35"], default="wl82",
+                    help="target chip: wl82 = M-VAVE FM-1, br35 = BG02 badge (AC707N)")
     ap.add_argument("--loader", default=os.environ.get("FM1T_LOADER"),
-                    help="wl82loader.bin from jl-uboot-tool, uploaded to RAM when missing "
-                         "(default: $FM1T_LOADER)")
+                    help="wl82loader.bin / br35loader.bin from jl-uboot-tool, uploaded to the "
+                         "transporter's RAM when missing (default: $FM1T_LOADER)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     sub.add_parser("uboot")
@@ -447,7 +581,8 @@ def main():
     d = sub.add_parser("dump")
     d.add_argument("out")
     d.add_argument("--addr", type=lambda x: int(x, 0), default=0)
-    d.add_argument("--len", type=lambda x: int(x, 0), default=FLASH_SIZE)
+    d.add_argument("--len", type=lambda x: int(x, 0), default=None,
+                   help="bytes to read (default: whole flash of --chip)")
     d.add_argument("--compare", help="reference image to compare against")
     w = sub.add_parser("write")
     w.add_argument("--package", required=True, help=".fwsc whose flash image is written")
@@ -457,6 +592,20 @@ def main():
     t.add_argument("--ref", required=True, help="earlier full dump; the app area must equal it")
     t.add_argument("--sector", type=lambda x: int(x, 0), required=True)
     t.add_argument("--write", action="store_true", help="actually rewrite (default: dry run)")
+    b = sub.add_parser("br35-write")
+    b.add_argument("image", help="firmware-candidate.ufw, or a raw image of flash [0, 0xF7000)")
+    b.add_argument("--backup", help="where to save the pre-write full read "
+                                    "(default bg02-backup-<time>.bin)")
+    b.add_argument("--ref", help="optional earlier dump of this badge; the app area must equal it")
+    b.add_argument("--write", action="store_true", help="actually write (default: dry run)")
+    b.add_argument("--force", action="store_true", help="write even if the flash differs from --ref")
+    b.add_argument("--allow-header-diff", action="store_true",
+                   help="write even if the image's header differs from the badge's")
+    b.add_argument("--run", action="store_true", help="RUN_APP after a verified write")
+    bd = sub.add_parser("br35-data")
+    bd.add_argument("blob")
+    bd.add_argument("--addr", type=lambda x: int(x, 0), default=0x126000)
+    bd.add_argument("--write", action="store_true")
     r = sub.add_parser("ramrun")
     r.add_argument("image")
     r.add_argument("--addr", type=lambda x: int(x, 0), default=0x1C02000)
@@ -466,11 +615,24 @@ def main():
     r.add_argument("--read", type=span, action="append", default=[])
     args = ap.parse_args()
 
+    if args.cmd == "dump" and args.len is None:
+        args.len = BR35_SIZE if args.chip == "br35" else FLASH_SIZE
     s = find_port(args.port)
-    if args.loader and status(s)["loader"] != "1":
-        upload_loader(s, args.loader)
+    have_loader = False
+    if args.cmd not in ("rekey",):
+        reply = request(s, f"chip {args.chip}")
+        have_loader = "loader=1" in reply
+        if not reply.startswith("OK"):
+            sys.exit(f"fm1t: {reply} (the loader of the other chip is running; "
+                     "`runapp` or power-cycle the target first)")
+    global CHIP
+    CHIP = args.chip
+    if args.loader and args.cmd != "rekey" and not have_loader:
+        # `ldr` is answered at once even while the transporter keys (`status`
+        # is not), and the BR35 ROM needs the loader the moment it attaches.
+        upload_loader(s, args.loader, args.chip)
     {"status": cmd_status, "uboot": cmd_uboot, "rekey": cmd_rekey, "runapp": cmd_runapp, "info": cmd_info, "dump": cmd_dump, "write": cmd_write,
-     "selftest-write": cmd_selftest_write, "ramrun": cmd_ramrun}[args.cmd](s, args)
+     "selftest-write": cmd_selftest_write, "ramrun": cmd_ramrun, "br35-write": cmd_br35_write, "br35-data": cmd_br35_data}[args.cmd](s, args)
 
 
 if __name__ == "__main__":

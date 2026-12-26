@@ -33,3 +33,12 @@ python3 tools/fm1t.py --loader L write --package P.fwsc --ref backup.bin --write
 - If a write or verify fails, do not power-cycle or retry blindly. Report the exact output and tell the user not to power the FM-1 off.
 - `write` accepts only the stock V15 `FM-1.fwsc` (pinned SHA-256). It is not redistributed; get it from M-VAVE's download page.
 - If `info` does not return `key=980F` and `id=856014`, it is not an FM-1. Stop.
+
+## BG02 badge (BR35)
+
+- Every command takes `--chip br35 --loader br35loader.bin` (never commit or publish the loader).
+- `info` must return `key=B165` and `id=856015`; stop otherwise.
+- Boot mode: custom firmware = the user holds a button 8 s; stock = `rekey`, then the user powers the badge on.
+- `br35-write UFW` is a dry run; it saves a full backup first. `--write` only after the user says so.
+  A header difference needs `--allow-header-diff`, also only on the user's word.
+- Never write one badge's dump to another badge (MAC and keys).

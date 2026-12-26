@@ -84,6 +84,7 @@ function(fm1t_add_firmware TARGET)
         hardware_gpio
         hardware_clocks
         hardware_dma
+        hardware_uart
         tinyusb_device
         tinyusb_host
         tinyusb_pico_pio_usb
@@ -103,3 +104,7 @@ fm1t_add_firmware(fm1_transporter)
 # Host bring-up firmware: PIO USB host only, no USB_KEY.
 fm1t_add_firmware(fm1_transporter_hostonly)
 target_compile_definitions(fm1_transporter_hostonly PRIVATE FM1T_HOST_ONLY=1)
+
+# Same as fm1_transporter with D+/D- swapped in software (XIAO: D+=GP1, D-=GP0).
+fm1t_add_firmware(fm1_transporter_swap)
+target_compile_definitions(fm1_transporter_swap PRIVATE FM1T_SWAP_DPDM=1)

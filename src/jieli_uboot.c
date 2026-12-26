@@ -1,4 +1,4 @@
-// JieLi WL82 UBOOT1.00 / LoaderV2 protocol, read-only subset.
+// JieLi UBOOT1.00 / LoaderV2 protocol (WL82, BR35), minimal subset.
 // Ported from jl-uboot-tool (jltech/uboot.py, cipher.py, crc.py).
 
 #include "jieli_uboot.h"
@@ -10,7 +10,8 @@
 #include "log.h"
 #include "pio_host.h"
 
-#define LOADER_ADDR 0x1C02000u
+#define LOADER_ADDR (jl_cfg()->loader_addr)
+#define JL_LOADER_SIZE (jl_cfg()->loader_size)
 #define LOADER_ARG 0x0001
 
 // ROM UBOOT1.00
@@ -28,9 +29,75 @@
 
 #define KEEPALIVE_MS 1000   // the loader resets the chip after ~3 s without a command
 
-static uint8_t loader_buf[JL_LOADER_SIZE];   // uploaded by the host (fm1t.py)
-static uint32_t loader_len;
-static bool loader_running;
+static volatile bool loader_running;
+
+static const jl_chip_cfg_t chips[] = {
+    [JL_CHIP_WL82] = {"wl82", 0x1C02000u, 24064, 0x100000, 0x4000, 0x93000, 0, 0, 6000, false},
+    // BR35: the ROM gives up within a few seconds without a host or commands,
+    // so a short handoff and an immediate loader start.
+    [JL_CHIP_BR35] = {"br35", 0x102600u, 27648, 0x200000, 0x1000, 0xF7000, 0x126000, 0x1F7000,
+                      300, true},
+};
+
+// Kept in uninitialized RAM: the transporter reboots itself (rekey, park,
+// re-host) and the host should not have to upload the loader again.
+#define PERSIST_MAGIC 0x4A4C4452u   // "JLDR"
+typedef struct {
+    uint32_t magic;
+    uint32_t chip;
+    uint32_t loader_len;
+    uint32_t crc;                   // crc32 of loader[0..loader_len)
+    uint8_t loader[JL_LOADER_MAX];
+} persist_t;
+static persist_t __uninitialized_ram(persist);
+static volatile uint32_t loader_len;   // also set from core 0 (`ldr`)
+#define loader_buf (persist.loader)
+
+static uint32_t crc32_calc(const uint8_t *p, uint32_t len) {
+    uint32_t crc = ~0u;
+    while (len--) {
+        crc ^= *p++;
+        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+    }
+    return ~crc;
+}
+
+void jl_boot_init(void) {
+    if (persist.magic != PERSIST_MAGIC || persist.chip > JL_CHIP_BR35) {
+        persist.magic = PERSIST_MAGIC;
+        persist.chip = JL_CHIP_WL82;
+        persist.loader_len = 0;
+    }
+    if (persist.loader_len != chips[persist.chip].loader_size ||
+        crc32_calc(persist.loader, persist.loader_len) != persist.crc) {
+        persist.loader_len = 0;
+    }
+    loader_len = persist.loader_len;
+}
+
+jl_chip_t jl_chip(void) {
+    return (jl_chip_t)persist.chip;
+}
+
+const jl_chip_cfg_t *jl_cfg(void) {
+    return &chips[persist.chip];
+}
+
+bool jl_set_chip(jl_chip_t chip) {
+    if (chip > JL_CHIP_BR35 || loader_running) return false;
+    if (chip != persist.chip) {
+        loader_len = 0;
+        persist.loader_len = 0;
+        persist.chip = chip;
+    }
+    return true;
+}
+
+bool jl_write_ok(uint32_t a) {
+    const jl_chip_cfg_t *c = jl_cfg();
+    if (a % JL_SECTOR_SIZE) return false;
+    return (a >= c->w1_min && a < c->w1_end) || (a >= c->w2_min && a < c->w2_end);
+}
 static uint16_t read_chunk = JL_IO_SIZE;
 static uint64_t last_cmd_us;
 
@@ -47,10 +114,18 @@ bool jl_have_loader(void) {
 }
 
 bool jl_loader_load(uint32_t off, const uint8_t *data, uint32_t len) {
-    if (off == 0) loader_len = 0;
+    if (loader_running) return false;
+    if (off == 0) {
+        loader_len = 0;
+        persist.loader_len = 0;
+    }
     if (off != loader_len || len > JL_LOADER_SIZE - off) return false;
     memcpy(&loader_buf[off], data, len);
     loader_len += len;
+    if (loader_len == JL_LOADER_SIZE) {
+        persist.crc = crc32_calc(loader_buf, loader_len);
+        persist.loader_len = loader_len;
+    }
     return true;
 }
 
@@ -120,10 +195,10 @@ bool jl_ensure_loader(void) {
         return false;
     }
     if (!jl_have_loader()) {
-        dlog("JL: wl82loader not uploaded (fm1t.py --loader)");
+        dlog("JL: %sloader.bin not uploaded (fm1t.py --loader)", jl_cfg()->name);
         return false;
     }
-    dlog("JL: uploading wl82loader (%u bytes) to %08lX", (unsigned)JL_LOADER_SIZE,
+    dlog("JL: uploading loader (%u bytes) to %08lX", (unsigned)JL_LOADER_SIZE,
          (unsigned long)LOADER_ADDR);
 
     // The blob is shipped already ciphered: send it raw, 512 bytes at a time.
@@ -220,9 +295,8 @@ bool jl_flash_read(uint32_t addr, uint16_t len, uint8_t *buf) {
 }
 
 bool jl_flash_write_sector(uint32_t addr, const uint8_t *data) {
-    if (addr < JL_WRITE_MIN || addr >= JL_WRITE_END || (addr % JL_SECTOR_SIZE)) {
-        dlog("JL: write to %06lX refused (allowed: %06X-%06X, 4 KiB aligned)",
-             (unsigned long)addr, JL_WRITE_MIN, JL_WRITE_END);
+    if (!jl_write_ok(addr)) {
+        dlog("JL: write to %06lX refused for %s", (unsigned long)addr, jl_cfg()->name);
         return false;
     }
     if (!jl_ensure_loader()) return false;
